@@ -4,11 +4,9 @@ cd /d "%~dp0"
 
 set "APP=%~dp0app"
 set "RELEASE=%~dp0release"
-set "TOOL_ROOT=D:\Rust\rustup\toolchains\stable-x86_64-pc-windows-gnu"
-set "SELF=%TOOL_ROOT%\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
-set "MINGW=C:\Users\Administrator\AppData\Local\Programs\mingw64\bin"
-set "BUILD=D:\pcp_build"
-set "TARGET=D:\pcp_target"
+
+call "%~dp0env.bat"
+if errorlevel 1 goto :fail
 
 echo [1/4] Building frontend...
 pushd "%APP%"
@@ -18,15 +16,8 @@ popd
 if not "%NPM_RC%"=="0" goto :fail
 echo       frontend OK
 
-if not exist "%BUILD%" mkdir "%BUILD%"
-if not exist "D:\pcp_tools" mkdir "D:\pcp_tools"
-for %%F in (as.exe windres.exe ar.exe ranlib.exe) do (
-  if not exist "D:\pcp_tools\%%F" copy /Y "%MINGW%\%%F" "D:\pcp_tools\%%F" >nul
-)
-if not exist "%SELF%\as.exe" copy /Y "%MINGW%\as.exe" "%SELF%\as.exe" >nul
-if not exist "%SELF%\windres.exe" copy /Y "%MINGW%\windres.exe" "%SELF%\windres.exe" >nul
-
 echo [2/4] Syncing sources...
+if not exist "%BUILD%" mkdir "%BUILD%"
 set "TOUCH_APP="
 robocopy "%APP%\dist" "%BUILD%\dist" /MIR /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
@@ -41,13 +32,7 @@ copy /Y "%APP%\package.json" "%BUILD%\package.json" >nul
 if defined TOUCH_APP "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "(Get-Item '%BUILD%\src-tauri\src\app.rs').LastWriteTime = Get-Date" >nul
 
 echo [3/4] Compiling release...
-set "CARGO_HOME=D:\Rust\cargo"
-set "RUSTUP_HOME=D:\Rust\rustup"
-set "CARGO_TARGET_DIR=%TARGET%"
-set "WINDIVERT_PATH=%BUILD%\windivert"
-set "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=%SELF%\x86_64-w64-mingw32-gcc.exe"
-set "PATH=D:\pcp_tools;%TOOL_ROOT%\bin;%SELF%;C:\Windows\System32;C:\Windows;C:\Program Files\Git\usr\bin;%MINGW%"
-
+set "PATH=%PCP_PATH%"
 pushd "%BUILD%\src-tauri"
 "%TOOL_ROOT%\bin\cargo.exe" build --release --features custom-protocol
 set "RC=%ERRORLEVEL%"

@@ -25,6 +25,7 @@ Windows 进程级强制代理工具：按进程规则将指定程序的网络流
 ├─ release/             发布目录（构建产物，不入库）
 ├─ run.bat              源码编译（debug）并运行
 ├─ build.bat            发布编译并部署到 release/
+├─ env.bat              构建环境自动探测（被 run.bat / build.bat 调用）
 └─ AGENTS.md            开发/修改须知
 ```
 
@@ -38,7 +39,7 @@ Windows 进程级强制代理工具：按进程规则将指定程序的网络流
 run.bat
 ```
 
-流程：构建前端 → 同步源码到 ASCII 构建副本 `D:\pcp_build` → debug 编译 → 以 `release\procproxy-dev.exe` 运行（共享 `release\data`，退出后自动删除）。
+流程：`env.bat` 探测环境 → 构建前端 → 同步源码到 ASCII 构建副本 `%BUILD%`（默认优先沿用已有 `D:\pcp_build`，否则 `%PUBLIC%\pcp_build`）→ debug 编译 → 以 `release\procproxy-dev.exe` 运行（共享 `release\data`，退出后自动删除）。
 
 发布编译：
 
@@ -48,11 +49,11 @@ build.bat
 
 产物部署到 `release\`：`六度进程代理人.exe`、`WebView2Loader.dll`、`WinDivert.dll`、`WinDivert64.sys`，整体拷贝即可使用。
 
-构建环境依赖固定本机路径（详见 [AGENTS.md](AGENTS.md)）：
+构建环境由 `env.bat` 自动探测，可用环境变量覆盖（详见 [AGENTS.md](AGENTS.md)）：
 
-- Rust GNU 工具链 `D:\Rust\rustup\toolchains\stable-x86_64-pc-windows-gnu`
-- 辅助工具 `D:\pcp_tools`，构建/目标缓存 `D:\pcp_build`、`D:\pcp_target`
-- MinGW 工具 `as/windres/ar/ranlib`（`C:\Users\Administrator\AppData\Local\Programs\mingw64\bin`）
+- Rust GNU 工具链 `stable-x86_64-pc-windows-gnu`：按 `PCP_TOOL_ROOT` → `RUSTUP_HOME` → `%USERPROFILE%\.rustup` → `PATH` 中的 `cargo` → 各盘 `\Rust\rustup\toolchains` 等顺序探测；缺失时提示 `rustup toolchain install stable-x86_64-pc-windows-gnu`
+- 完整 MinGW-w64（需 `gcc.exe` + `windres.exe` + `cc1`）：按 `PCP_MINGW` → MSYS2/MinGW 常见目录 → `PATH` 中的 `windres/gcc` 探测；兼容 `D:\pcp_mingw\mingw64\bin`
+- 构建/目标/工具缓存位于 `PCP_ROOT`（默认沿用已有 `D:\pcp_build`，否则 `%PUBLIC%`）下的 `pcp_build`、`pcp_target`、`pcp_tools`
 - 前端需 Node.js（`npm run build`）
 - OVPN 代理需本机安装 OpenVPN（含 tap-windows6 驱动），可在设置页探测/指定 `openvpn.exe`
 

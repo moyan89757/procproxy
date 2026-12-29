@@ -5,15 +5,15 @@
 ## 1. 运行与编译（必须使用脚本）
 
 - **测试 / 代码运行**：使用根目录 `d:\cursor\进程配代理\run.bat`（脚本内项目路径均为 `%~dp0` 相对路径）
-  - 流程：在 `app\` 执行 `npm run build` → 同步 `app\dist`、`app\windivert`、`app\src-tauri` 与 `app\package.json` 到 ASCII 构建副本 `D:\pcp_build` → debug 编译 → 复制为 `release\procproxy-dev.exe` 运行（共享 `release\data` 与同目录 DLL，退出后自动删除）。
+  - 流程：`call env.bat` 探测环境 → 在 `app\` 执行 `npm run build` → 同步 `app\dist`、`app\windivert`、`app\src-tauri` 与 `app\package.json` 到 ASCII 构建副本 `%BUILD%`（默认优先沿用已有 `D:\pcp_build`，否则 `%PUBLIC%\pcp_build`）→ debug 编译 → 复制为 `release\procproxy-dev.exe` 运行（共享 `release\data` 与同目录 DLL，退出后自动删除）。
   - 支持传参（如 `run.bat status`），但 GUI 测试直接双击或后台启动 `run.bat` 即可（后台测试若需常驻请用 WMI/explorer 独立启动，避免工具结束子进程）。
 - **编译发布**：使用根目录 `d:\cursor\进程配代理\build.bat`
   - 流程：在 `app\` 前端构建 → 同步 → release 编译（`--features custom-protocol`）→ 部署到 `release\`（`六度进程代理人.exe`、`WebView2Loader.dll`、`WinDivert.dll`、`WinDivert64.sys`），不修改 `release\data\`。目标二进制内部仍名为 `procproxy.exe`，`build.bat` 用 PowerShell 按 Base64 中文名复制（保持 bat 纯 ASCII）。
   - 仅在需要交付新 release exe 时运行；日常测试不要反复 release 编译。
-- 两个 bat **只能包含 ASCII 字符**（禁止中文/Emoji，保持 CRLF）；如修改脚本，改完要实际跑一遍验证。
-- 脚本依赖本机固定路径：GNU 工具链 `D:\Rust\rustup\toolchains\stable-x86_64-pc-windows-gnu`、辅助工具 `D:\pcp_tools`、构建目录 `D:\pcp_build`、目标目录 `D:\pcp_target`（缓存保留以加速增量编译）；`WebView2Loader.dll` 必须与 exe 同目录。
+- 所有 bat（`run.bat`/`build.bat`/`env.bat`）**只能包含 ASCII 字符**（禁止中文/Emoji，保持 CRLF）；如修改脚本，改完要实际跑一遍验证。
+- 构建环境由 `env.bat` 统一自动探测（被 `run.bat`/`build.bat` `call`）：Rust GNU 工具链（`PCP_TOOL_ROOT` → `%RUSTUP_HOME%\toolchains` → `%USERPROFILE%\.rustup\toolchains` → `where cargo.exe` 反推 → 各盘 `\Rust\rustup\toolchains` 等；本机为 `E:\Rust\rustup\toolchains\stable-x86_64-pc-windows-gnu`）、完整 MinGW（`PCP_MINGW` → MSYS2/MinGW 常见路径 → `where windres/gcc`；本机为 `D:\pcp_mingw\mingw64\bin`；需 `windres+gcc+cc1`，排除 Rust `self-contained` 精简 gcc）、缓存根 `PCP_ROOT`（已有 `D:\pcp_build` 时用 `D:`，否则 `%PUBLIC%`）下的 `pcp_build`/`pcp_target`/`pcp_tools`；可用 `PCP_ROOT`/`PCP_TOOL_ROOT`/`PCP_MINGW`/`RUSTUP_HOME`/`CARGO_HOME` 覆盖，缺失时打印安装提示。链接器直接用 MinGW 的 `x86_64-w64-mingw32-gcc.exe`（或 `gcc.exe`）。`WebView2Loader.dll` 必须与 exe 同目录。
 - 不要手工拼 cargo/环境变量绕过脚本（项目路径含中文，直接在项目目录 cargo 构建会失败）；如脚本失败再排查脚本。
-- 脚本已自动处理：在 `app\` 构建前端、dist 变化时 touch `app.rs` 以重新内嵌前端资源、robocopy 同步、工具链辅助文件补齐。
+- 脚本已自动处理：构建环境探测、在 `app\` 构建前端、dist 变化时 touch `app.rs` 以重新内嵌前端资源、robocopy 同步。
 
 ## 2. 每次修改后必须做的事
 
@@ -33,7 +33,7 @@
 ## 3. 项目关键事实（改动前必读）
 
 - 项目名对外 **六度进程代理人**；crate/可执行文件名 `procproxy`；根目录 `d:\cursor\进程配代理`。
-- **目录布局**：`app\`（前端 `src\`、Rust `src-tauri\`、`windivert\`、`node_modules\`、`dist\` 与前端/Rust 构建配置）、`docs\`（`实现方案.md`、`项目进度.md`、`走OpenVPN方案.md`、`vpn失败原因.md`）、`release\`（可拷贝运行目录：`六度进程代理人.exe`、`WebView2Loader.dll`、`WinDivert.dll`、`WinDivert64.sys`、`data\`）、根目录 `AGENTS.md`/`run.bat`/`build.bat`、`.trae\`（工作区技能与规则环境，保留）；测试/验收脚本（原 `scripts\`、`IP检查.exe`、`代理.txt` 等）已清理。
+- **目录布局**：`app\`（前端 `src\`、Rust `src-tauri\`、`windivert\`、`node_modules\`、`dist\` 与前端/Rust 构建配置）、`docs\`（`实现方案.md`、`项目进度.md`、`走OpenVPN方案.md`、`vpn失败原因.md`）、`release\`（可拷贝运行目录：`六度进程代理人.exe`、`WebView2Loader.dll`、`WinDivert.dll`、`WinDivert64.sys`、`data\`）、根目录 `AGENTS.md`/`run.bat`/`build.bat`/`env.bat`、`.trae\`（工作区技能与规则环境，保留）；测试/验收脚本（原 `scripts\`、`IP检查.exe`、`代理.txt` 等）已清理。
 - **程序图标**：EXE/窗口图标在 `app\src-tauri\icons\`（`icon.ico` 为 Windows 可执行文件图标，另 `icon.png`、`32x32.png`、`128x128.png`）；托盘图标 `tray_stopped.png`、`tray_running.png`（`tray.rs` 通过 `include_bytes!` 编译进 exe）；界面标题栏左上角品牌图标由 `App.svelte` 引入 `../src-tauri/icons/32x32.png`（Vite 资源导入，`app\src\vite-env.d.ts` 提供类型），16×16 显示。`app\src-tauri\build.rs` 已显式声明图标文件的 `cargo:rerun-if-changed`，替换图标后重新运行 `build.bat` 会重建 Windows 图标资源并更新 exe 图标与窗口/任务栏图标（窗口图标运行时读取 exe 内嵌图标资源）。
 - **驱动被拦截提示**：`dataplane::start_dataplane` 将 WinDivertOpen 的 `1450`（杀毒拦截实测返回的资源不足）/`577`/`1275`/驱动文件缺失 `2/3` 归类为驱动被安全软件拦截或隔离，错误含 `DRIVER_BLOCKED_HINT`；`EngineService` 记录 `driver_blocked_error` 并随 `EngineStatus` 返回，前端弹出「驱动被安全软件拦截」提示框（按钮「知道了」调用 `ack_driver_blocked_error` 清除），提示解除杀毒软件对 `WinDivert64.sys` 的拦截/隔离并确认文件与程序同目录。
 - 技术栈：Tauri 2 + Svelte 5（legacy 语法 `$:` / `on:click`，无 runes、无组件拆分，界面集中在 `app\src\App.svelte` + `app\src\app.css`，接口在 `app\src\lib\api.ts`）+ Vite 6 + TypeScript；Rust 1.100.1 GNU 工具链、WinDivert 2.2.2。
