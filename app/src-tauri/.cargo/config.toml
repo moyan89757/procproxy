@@ -1,0 +1,9 @@
+[source.crates-io]
+replace-with = "ustc"
+
+[source.ustc]
+registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
+
+[env]
+# 相对本配置文件所在目录的上一级（即 app 目录）解析到 windivert\
+WINDIVERT_PATH = { value = "..\\windivert", relative = true }

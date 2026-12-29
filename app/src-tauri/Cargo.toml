@@ -1,0 +1,45 @@
+[package]
+name = "procproxy"
+version = "0.1.0"
+description = "六度进程代理人 - Windows 进程级强制代理"
+authors = ["liudu"]
+edition = "2021"
+
+[lib]
+name = "procproxy_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "procproxy"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal", "fs"] }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+windivert = "0.7.0-beta.4"
+windivert-sys = "0.11.0-beta.2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
