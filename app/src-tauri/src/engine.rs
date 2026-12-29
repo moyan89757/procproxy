@@ -994,6 +994,7 @@ fn engine_thread_main(
         rules,
         resolver,
         tunnels,
+        sni_domains: relay::SniDomainCache::new(),
     });
 
     // 启动中转与 UDP 任务

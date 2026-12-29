@@ -23,6 +23,48 @@ use crate::sni;
 use crate::socks5::{self, Socks5Error};
 use crate::state::{ConnTable, UdpCaps, UdpFlowKey, UdpJob};
 
+/// 「目标 IP:端口 → SNI 域名」映射有效期与容量上限。
+const SNI_DOMAIN_TTL: Duration = Duration::from_secs(600);
+const SNI_DOMAIN_MAX: usize = 512;
+
+/// 记录由 SNI 解析得到的「污染 IP:端口 → 域名」映射。
+/// 同一污染 IP 上的后续无 SNI 连接（进程探活、延迟发送握手、按 IP 拨号的客户端）可复用已知域名
+/// 经代理拨号，避免直接连接无法通过的污染 IP。
+pub struct SniDomainCache {
+    entries: Mutex<HashMap<SocketAddr, (String, Instant)>>,
+}
+
+impl SniDomainCache {
+    pub fn new() -> Self {
+        SniDomainCache {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn remember(&self, dst: SocketAddr, host: &str) {
+        let mut g = self.entries.lock().unwrap();
+        g.retain(|_, (_, at)| at.elapsed() < SNI_DOMAIN_TTL);
+        if g.len() >= SNI_DOMAIN_MAX {
+            if let Some(oldest) = g.iter().min_by_key(|(_, (_, at))| *at).map(|(k, _)| *k) {
+                g.remove(&oldest);
+            }
+        }
+        g.insert(dst, (host.to_string(), Instant::now()));
+    }
+
+    pub fn lookup(&self, dst: &SocketAddr) -> Option<String> {
+        let mut g = self.entries.lock().unwrap();
+        match g.get(dst) {
+            Some((host, at)) if at.elapsed() < SNI_DOMAIN_TTL => Some(host.clone()),
+            Some(_) => {
+                g.remove(dst);
+                None
+            }
+            None => None,
+        }
+    }
+}
+
 pub struct RelayShared {
     pub nat: Arc<Mutex<TcpNatTable>>,
     pub conns: Arc<ConnTable>,
@@ -31,6 +73,7 @@ pub struct RelayShared {
     pub rules: Arc<RuleEngine>,
     pub resolver: Arc<ProcessResolver>,
     pub tunnels: Arc<TunnelManager>,
+    pub sni_domains: SniDomainCache,
 }
 
 fn now_ms() -> u64 {
@@ -92,11 +135,31 @@ async fn handle_tcp_conn(mut client: TcpStream, entry: TcpNatEntry, shared: Arc<
     let mut target = socks5::TargetAddr::from_socket(entry.orig_dst);
     let mut log_target = target_str.clone();
     if entry.orig_dst.port() == 443 {
-        let (buf, sni_host) = pread_tls_client_hello(&mut client, Duration::from_millis(1500)).await;
-        first_buf = buf;
-        if let Some(host) = sni_host {
+        let pread = pread_tls_client_hello(&mut client, Duration::from_millis(1500)).await;
+        first_buf = pread.buf;
+        if let Some(host) = pread.sni {
             shared.logger.info(format!(
                 "[TCP] SNI 域名：pid={} exe={} 原目标={} → {}:443 代理={}",
+                entry.pid, entry.exe, target_str, host, entry.proxy.name
+            ));
+            shared.sni_domains.remember(entry.orig_dst, &host);
+            let shown = format!("{}:443", host);
+            shared.conns.set_target(conn_id, shown.clone());
+            log_target = shown;
+            target = socks5::TargetAddr::Domain(host, 443);
+        } else if pread.closed_empty {
+            // 客户端尚未发送任何数据就已断开（短命进程/探活连接）：不再拨号，避免误报连接失败。
+            shared.logger.debug(format!(
+                "[TCP] 客户端在发送握手前已断开，跳过上游连接：pid={} exe={} 原目标={}",
+                entry.pid, entry.exe, target_str
+            ));
+            shared.conns.set_status(conn_id, "closed");
+            return;
+        } else if let Some(host) = shared.sni_domains.lookup(&entry.orig_dst) {
+            // 无 SNI（非 TLS 或延迟发送握手）：复用同一目标 IP 已解析出的域名经代理拨号，
+            // 避免把本地 DNS 污染得到的 IP 原样交给代理/隧道连接而超时。
+            shared.logger.info(format!(
+                "[TCP] 无 SNI，按已记录域名连接：pid={} exe={} 原目标={} → {}:443 代理={}",
                 entry.pid, entry.exe, target_str, host, entry.proxy.name
             ));
             let shown = format!("{}:443", host);
@@ -149,25 +212,71 @@ async fn handle_tcp_conn(mut client: TcpStream, entry: TcpNatEntry, shared: Arc<
     shared.conns.set_status(conn_id, "closed");
 }
 
-/// 预读 HTTPS 连接首包并解析 TLS SNI；返回已消耗的字节（需转发给上游）与域名。
-async fn pread_tls_client_hello(client: &mut TcpStream, timeout: Duration) -> (Vec<u8>, Option<String>) {
+struct TlsPread {
+    /// 已读取的首包字节（需转发给上游）
+    buf: Vec<u8>,
+    /// 解析得到的 SNI 域名
+    sni: Option<String>,
+    /// 客户端在未发送任何数据之前已关闭/重置连接
+    closed_empty: bool,
+}
+
+/// 预读 HTTPS 连接首包并解析 TLS SNI；同时标记「未发数据即断开」的客户端连接。
+async fn pread_tls_client_hello(client: &mut TcpStream, timeout: Duration) -> TlsPread {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let deadline = Instant::now() + timeout;
     loop {
         match sni::parse_client_hello_sni(&buf) {
-            sni::ClientHelloParse::Sni(host) => return (buf, Some(host)),
-            sni::ClientHelloParse::NoSni => return (buf, None),
+            sni::ClientHelloParse::Sni(host) => {
+                return TlsPread {
+                    buf,
+                    sni: Some(host),
+                    closed_empty: false,
+                }
+            }
+            sni::ClientHelloParse::NoSni => {
+                return TlsPread {
+                    buf,
+                    sni: None,
+                    closed_empty: false,
+                }
+            }
             sni::ClientHelloParse::NeedMore => {}
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || buf.len() >= 16 * 1024 {
-            return (buf, None);
+            return TlsPread {
+                buf,
+                sni: None,
+                closed_empty: false,
+            };
         }
         match tokio::time::timeout(left, client.read(&mut tmp)).await {
-            Ok(Ok(0)) => return (buf, None),
+            Ok(Ok(0)) => {
+                let closed_empty = buf.is_empty();
+                return TlsPread {
+                    buf,
+                    sni: None,
+                    closed_empty,
+                };
+            }
             Ok(Ok(n)) => buf.extend_from_slice(&tmp[..n]),
-            _ => return (buf, None),
+            Ok(Err(_)) => {
+                let closed_empty = buf.is_empty();
+                return TlsPread {
+                    buf,
+                    sni: None,
+                    closed_empty,
+                };
+            }
+            Err(_) => {
+                return TlsPread {
+                    buf,
+                    sni: None,
+                    closed_empty: false,
+                }
+            }
         }
     }
 }
@@ -800,4 +909,22 @@ async fn udp_recv_loop(
     }
     shared.conns.set_status(conn_id, "closed");
     alive.store(false, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sni_domain_cache_remember_lookup_and_overwrite() {
+        let cache = SniDomainCache::new();
+        let dst: SocketAddr = "199.59.148.202:443".parse().unwrap();
+        assert_eq!(cache.lookup(&dst), None);
+        cache.remember(dst, "chatgpt.com");
+        assert_eq!(cache.lookup(&dst).as_deref(), Some("chatgpt.com"));
+        cache.remember(dst, "ws.chatgpt.com");
+        assert_eq!(cache.lookup(&dst).as_deref(), Some("ws.chatgpt.com"));
+        let other: SocketAddr = "199.59.148.202:8443".parse().unwrap();
+        assert_eq!(cache.lookup(&other), None);
+    }
 }
